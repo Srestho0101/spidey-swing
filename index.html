@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Spidey Blocks – Web Swing City</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+
+    /* HUD */
+    #hud {
+      position: fixed; top: 0; left: 0; width: 100%; pointer-events: none;
+      font-family: 'Segoe UI', system-ui, sans-serif; color: #fff; z-index: 10;
+    }
+    #hud-top {
+      display: flex; justify-content: space-between; align-items: flex-start;
+      padding: 12px 16px;
+    }
+    #speed-display {
+      font-size: 28px; font-weight: 800; text-shadow: 0 2px 8px rgba(0,0,0,0.7);
+    }
+    #speed-display span { font-size: 14px; font-weight: 400; opacity: 0.7; }
+    #state-badge {
+      background: rgba(220, 30, 30, 0.85); padding: 4px 14px; border-radius: 20px;
+      font-size: 13px; font-weight: 700; letter-spacing: 1.5px;
+      text-shadow: 0 1px 4px rgba(0,0,0,0.5);
+    }
+    #fps-counter {
+      font-size: 11px; opacity: 0.5; margin-top: 4px; text-align: right;
+    }
+    #controls-legend {
+      position: fixed; bottom: 12px; left: 12px; font-size: 11px;
+      color: rgba(255,255,255,0.5); line-height: 1.6; pointer-events: none;
+      z-index: 10; transition: opacity 0.3s;
+    }
+    #controls-legend.hidden { opacity: 0; }
+
+    /* Mobile controls */
+    .mobile-btn {
+      position: fixed; z-index: 20; border: 2px solid rgba(255,255,255,0.4);
+      background: rgba(255,255,255,0.12); border-radius: 50%;
+      color: #fff; font-weight: 800; font-size: 13px; letter-spacing: 1px;
+      display: flex; align-items: center; justify-content: center;
+      pointer-events: auto; user-select: none; -webkit-user-select: none;
+      touch-action: none; backdrop-filter: blur(4px);
+      text-shadow: 0 1px 3px rgba(0,0,0,0.6);
+    }
+    .mobile-btn.active { background: rgba(220, 30, 30, 0.6); border-color: rgba(255,255,255,0.8); }
+    #btn-swing { width: 76px; height: 76px; bottom: 30px; right: 24px; font-size: 11px; }
+    #btn-zip { width: 54px; height: 54px; bottom: 120px; right: 86px; font-size: 10px; }
+    #btn-dive { width: 54px; height: 54px; bottom: 120px; right: 24px; font-size: 10px; }
+    #joystick-zone {
+      position: fixed; left: 0; bottom: 0; width: 40%; height: 40%;
+      z-index: 20; touch-action: none; pointer-events: auto;
+    }
+    #joystick-base {
+      position: absolute; width: 110px; height: 110px; border-radius: 50%;
+      border: 2px solid rgba(255,255,255,0.25); background: rgba(255,255,255,0.06);
+      display: none; pointer-events: none;
+    }
+    #joystick-knob {
+      position: absolute; width: 44px; height: 44px; border-radius: 50%;
+      background: rgba(255,255,255,0.3); border: 2px solid rgba(255,255,255,0.5);
+      display: none; pointer-events: none;
+    }
+    .desktop-hide { display: none !important; }
+
+    /* Start overlay */
+    #start-overlay {
+      position: fixed; inset: 0; z-index: 100;
+      background: linear-gradient(135deg, #1a0a2e 0%, #16213e 50%, #0f3460 100%);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      cursor: pointer; touch-action: manipulation;
+    }
+    #start-overlay h1 {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      font-size: clamp(32px, 8vw, 64px); font-weight: 900; color: #e63946;
+      text-shadow: 0 0 40px rgba(230, 57, 70, 0.6), 0 4px 20px rgba(0,0,0,0.5);
+      margin-bottom: 8px;
+    }
+    #start-overlay p {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      font-size: clamp(14px, 3vw, 20px); color: rgba(255,255,255,0.7);
+      animation: pulse 2s ease-in-out infinite;
+    }
+    @keyframes pulse { 0%, 100% { opacity: 0.7; } 50% { opacity: 1; } }
+  </style>
+</head>
+<body>
+  <div id="start-overlay">
+    <h1>🕷️ SPIDEY BLOCKS</h1>
+    <p>Click / Tap to Start</p>
+  </div>
+
+  <div id="hud">
+    <div id="hud-top">
+      <div>
+        <div id="speed-display">0 <span>km/h</span></div>
+      </div>
+      <div>
+        <div id="state-badge">IDLE</div>
+        <div id="fps-counter">60 FPS</div>
+      </div>
+    </div>
+  </div>
+  <div id="controls-legend"></div>
+
+  <!-- Mobile UI (shown via JS) -->
+  <div id="joystick-zone" class="desktop-hide">
+    <div id="joystick-base"><div id="joystick-knob"></div></div>
+  </div>
+  <div id="btn-swing" class="mobile-btn desktop-hide">SWING</div>
+  <div id="btn-zip" class="mobile-btn desktop-hide">ZIP</div>
+  <div id="btn-dive" class="mobile-btn desktop-hide">DIVE</div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
