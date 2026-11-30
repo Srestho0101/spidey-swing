@@ -539,13 +539,15 @@ export class PlayerPhysics {
           { x: this.position.x, y: this.position.y + 0.8, z: this.position.z },
           { x: dx / len, y: py / len, z: dz / len }
         );
-        const hit = this.world.castRay(ray, 95, true, undefined, undefined, this.collider);
+        const hit = this.world.castRay(ray, 130, true, undefined, undefined, this.collider);
         if (hit && hit.timeOfImpact > 5) {
           const p = ray.pointAt(hit.timeOfImpact);
-          // Prefer center-screen aim, reasonable zip distance (15–65m), and elevated targets
+          // Only lock onto buildings/elevated structures, not the flat ground/sidewalk
+          if (p.y < 0.5) continue;
+          // Prefer center-screen aim, ~90m zip distance, and elevated targets
           const centerBonus = (1 - Math.abs(az) / 0.4) * 30;
           const heightBonus = (p.y - this.position.y) * 0.6;
-          const distPenalty = Math.abs(hit.timeOfImpact - 35) * 0.35;
+          const distPenalty = Math.abs(hit.timeOfImpact - 90) * 0.35;
           const score = centerBonus + heightBonus - distPenalty;
           if (score > bestScore) {
             bestScore = score;
@@ -566,18 +568,6 @@ export class PlayerPhysics {
       this.swingAnchor = null;
       this._grounded = false;
       this._jumpTimer = 0.15;
-    } else {
-      // Open sky: clean mid-air forward boost without drawing webs attached to empty air
-      this.zipTarget = null;
-      this._zipHasSurface = false;
-      this.velocity.x = fwdX * 40;
-      this.velocity.z = fwdZ * 40;
-      this.velocity.y = Math.max(this.velocity.y, 11);
-      this.zipCooldown = 0.7;
-      this.swingAnchor = null;
-      this._grounded = false;
-      this._jumpTimer = 0.15;
-      this.state = STATE.AIRBORNE;
     }
   }
 

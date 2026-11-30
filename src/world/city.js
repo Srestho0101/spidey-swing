@@ -211,7 +211,12 @@ export class CityWorld {
         // 1 well-spaced skyscraper per block so wide avenues & plazas stay open for flying
         const w = isSpawnBlock ? 26 : (16 + Math.random() * 10);
         const d = isSpawnBlock ? 26 : (16 + Math.random() * 10);
-        const h = isSpawnBlock ? 55 : (26 + Math.random() * 88);
+        const isTallSkyscraper = !isSpawnBlock && Math.random() < 0.25;
+        const h = isSpawnBlock
+          ? 55
+          : isTallSkyscraper
+            ? (130 + Math.random() * 75)
+            : (28 + Math.random() * 87);
 
         const px = originX + (BLOCK_SIZE - w) / 2;
         const pz = originZ + (BLOCK_SIZE - d) / 2;
