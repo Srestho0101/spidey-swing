@@ -159,19 +159,39 @@ export class SpideyModel {
       }
     }
 
-    // Reset root tilt smoothly unless diving/wall-running
+    // Reset root offsets smoothly unless overridden by specific crouch/wall poses
     const k = Math.min(dt * 10, 1);
+    if (state !== 'PERCHING' && state !== 'SLAM_RECOVERY' && state !== 'RUNNING') {
+      this.root.position.y += (0.22 - this.root.position.y) * k;
+    }
+    if (state !== 'WALL_STICK') {
+      this.root.position.z += (0 - this.root.position.z) * k;
+    }
+    if (state !== 'WALL_STICK' && state !== 'PERCHING') {
+      this.hipL.rotation.z += (0 - this.hipL.rotation.z) * k;
+      this.hipR.rotation.z += (0 - this.hipR.rotation.z) * k;
+    }
 
     switch (state) {
       case 'SWINGING':
         this._animateSwinging(dt, velocity, anchorPos, horizSpeed);
         break;
       case 'ZIPPING':
+      case 'ZIP_TO_PERCH':
         this._animateZipping(dt);
+        break;
+      case 'PERCHING':
+        this._animatePerching(dt);
         break;
       case 'WALL-RUN':
         this._animateRunning(dt, Math.max(horizSpeed, Math.abs(velocity.y)), 1.35);
         this.root.rotation.x += (-0.25 - this.root.rotation.x) * k;
+        break;
+      case 'WALL_STICK':
+        this._animateWallStick(dt);
+        break;
+      case 'SLAM_RECOVERY':
+        this._animateSlamRecovery(dt);
         break;
       case 'DIVING':
         this._animateDiving(dt);
@@ -290,5 +310,58 @@ export class SpideyModel {
     this.shoulderR.rotation.z += (0 - this.shoulderR.rotation.z) * k;
     this.hipL.rotation.x += (0 - this.hipL.rotation.x) * k;
     this.hipR.rotation.x += (0 - this.hipR.rotation.x) * k;
+  }
+
+  _animatePerching(dt) {
+    const k = Math.min(dt * 16, 1);
+    // Classic Spider-Man low crouch: deeply bent knees, torso pitched forward,
+    // right hand braced down on the ledge, head looking along camera forward
+    this.root.position.y += (-0.18 - this.root.position.y) * k;
+    this.root.rotation.x += (0.58 - this.root.rotation.x) * k;
+    this.head.rotation.x += (-0.48 - this.head.rotation.x) * k;
+
+    this.shoulderR.rotation.x += (-0.75 - this.shoulderR.rotation.x) * k;
+    this.shoulderR.rotation.z += (0.18 - this.shoulderR.rotation.z) * k;
+    this.shoulderL.rotation.x += (0.55 - this.shoulderL.rotation.x) * k;
+    this.shoulderL.rotation.z += (-0.52 - this.shoulderL.rotation.z) * k;
+
+    this.hipL.rotation.x += (-1.15 - this.hipL.rotation.x) * k;
+    this.hipR.rotation.x += (-0.85 - this.hipR.rotation.x) * k;
+    this.hipL.rotation.z += (-0.28 - this.hipL.rotation.z) * k;
+    this.hipR.rotation.z += (0.28 - this.hipR.rotation.z) * k;
+  }
+
+  _animateWallStick(dt) {
+    const k = Math.min(dt * 14, 1);
+    // Flat against wallNormal with hands and feet planted wide in a spider-cling crouch
+    this.root.position.z += (0.16 - this.root.position.z) * k;
+    this.root.rotation.x += (-0.06 - this.root.rotation.x) * k;
+    this.head.rotation.x += (-0.35 - this.head.rotation.x) * k;
+
+    this.shoulderL.rotation.x += (-2.05 - this.shoulderL.rotation.x) * k;
+    this.shoulderR.rotation.x += (-2.05 - this.shoulderR.rotation.x) * k;
+    this.shoulderL.rotation.z += (-0.58 - this.shoulderL.rotation.z) * k;
+    this.shoulderR.rotation.z += (0.58 - this.shoulderR.rotation.z) * k;
+
+    this.hipL.rotation.x += (-1.05 - this.hipL.rotation.x) * k;
+    this.hipR.rotation.x += (-1.05 - this.hipR.rotation.x) * k;
+    this.hipL.rotation.z += (-0.48 - this.hipL.rotation.z) * k;
+    this.hipR.rotation.z += (0.48 - this.hipR.rotation.z) * k;
+  }
+
+  _animateSlamRecovery(dt) {
+    const k = Math.min(dt * 18, 1);
+    // Superhero-landing crouch
+    this.root.position.y += (-0.2 - this.root.position.y) * k;
+    this.root.rotation.x += (0.48 - this.root.rotation.x) * k;
+    this.head.rotation.x += (-0.35 - this.head.rotation.x) * k;
+
+    this.shoulderR.rotation.x += (-0.5 - this.shoulderR.rotation.x) * k;
+    this.shoulderR.rotation.z += (0.15 - this.shoulderR.rotation.z) * k;
+    this.shoulderL.rotation.x += (0.8 - this.shoulderL.rotation.x) * k;
+    this.shoulderL.rotation.z += (-0.45 - this.shoulderL.rotation.z) * k;
+
+    this.hipL.rotation.x += (-1.0 - this.hipL.rotation.x) * k;
+    this.hipR.rotation.x += (0.6 - this.hipR.rotation.x) * k;
   }
 }

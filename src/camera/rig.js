@@ -39,6 +39,11 @@ export class CameraRig {
     this._speedLineCount = 60;
     this._speedLinePool = [];
 
+    // Camera shake
+    this._shakeIntensity = 0;
+    this._shakeDuration = 0;
+    this._shakeTimer = 0;
+
     this._initSpeedLines();
   }
 
@@ -89,6 +94,12 @@ export class CameraRig {
   }
 
   getSpeedLines() { return this.speedLines; }
+
+  triggerShake(intensity = 0.7, duration = 0.35) {
+    this._shakeIntensity = intensity;
+    this._shakeDuration = duration;
+    this._shakeTimer = duration;
+  }
 
   // ── Update ────────────────────────────────────────────────────────────────
 
@@ -152,6 +163,15 @@ export class CameraRig {
 
     this.camera.position.copy(this._currentPos);
     this.camera.lookAt(this._currentLookAt);
+
+    if (this._shakeTimer > 0) {
+      this._shakeTimer = Math.max(0, this._shakeTimer - dt);
+      const decay = this._shakeDuration > 0 ? (this._shakeTimer / this._shakeDuration) : 0;
+      const amp = this._shakeIntensity * decay;
+      this.camera.position.x += (Math.random() * 2 - 1) * amp;
+      this.camera.position.y += (Math.random() * 2 - 1) * amp;
+      this.camera.position.z += (Math.random() * 2 - 1) * amp;
+    }
 
     // Dynamic FOV (65° -> 98°)
     const fovTarget = this.baseFov + (this.maxFov - this.baseFov) * Math.min(speed / 65, 1);
@@ -235,5 +255,14 @@ export class CameraRig {
     this._currentLookAt.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
     this.camera.position.copy(this._currentPos);
     this.camera.lookAt(this._currentLookAt);
+
+    if (this._shakeTimer > 0) {
+      this._shakeTimer = Math.max(0, this._shakeTimer - dt);
+      const decay = this._shakeDuration > 0 ? (this._shakeTimer / this._shakeDuration) : 0;
+      const amp = this._shakeIntensity * decay;
+      this.camera.position.x += (Math.random() * 2 - 1) * amp;
+      this.camera.position.y += (Math.random() * 2 - 1) * amp;
+      this.camera.position.z += (Math.random() * 2 - 1) * amp;
+    }
   }
 }

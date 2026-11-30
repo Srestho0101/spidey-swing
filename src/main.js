@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { CityWorld } from './world/city.js';
+import { ShockwaveFX } from './world/fx.js';
 import { SpideyModel } from './player/model.js';
 import { PlayerPhysics } from './player/physics.js';
 import { CameraRig } from './camera/rig.js';
@@ -11,15 +12,18 @@ import { Controls, isMobile } from './input/controls.js';
 import { SFX } from './audio/sfx.js';
 
 let renderer, scene, camera, dirLight;
-let city, spidey, physics, cameraRig, controls, sfx;
+let city, shockwaveFX, spidey, physics, cameraRig, controls, sfx;
 let clock;
 
-let hudSpeed, hudState, hudFps;
+let hudSpeed, hudState, hudFps, hudReticle;
 let fpsFrames = 0, fpsTime = 0, fpsDisplay = 60;
 let _prevState = '';
+let _prevLaunchWindow = false;
 
 const _handL = new THREE.Vector3();
 const _handR = new THREE.Vector3();
+const _camDir = new THREE.Vector3();
+const _projVec = new THREE.Vector3();
 
 async function boot() {
   await RAPIER.init();
@@ -68,6 +72,7 @@ async function boot() {
   // ── Rapier world & City ──────────────────────────────────────
   const rapierWorld = new RAPIER.World({ x: 0, y: -30, z: 0 });
   city = new CityWorld(scene, rapierWorld, RAPIER);
+  shockwaveFX = new ShockwaveFX(scene);
 
   // ── Player ───────────────────────────────────────────────────
   const spawnPos = city.getSpawnPosition();
@@ -95,6 +100,7 @@ async function boot() {
   hudSpeed = document.getElementById('speed-display');
   hudState = document.getElementById('state-badge');
   hudFps = document.getElementById('fps-counter');
+  hudReticle = document.getElementById('perch-reticle');
 
   clock = new THREE.Clock();
   window.addEventListener('resize', onResize);
@@ -137,27 +143,47 @@ function gameLoop() {
     cameraRig.snapTo(physics.position);
   }
 
-  // ── Physics ────────────────────────────────────────────────
-  const prevZip = physics.state;
-  physics.update(dt, controls, cameraRig.yaw);
+  // ── Perch query & Physics ──────────────────────────────────
+  camera.getWorldDirection(_camDir);
+  const bestPerchTarget = (physics.state !== 'PERCHING' && physics.state !== 'ZIP_TO_PERCH')
+    ? city.getBestPerchTarget(physics.position, _camDir, 95)
+    : null;
 
-  // ── Audio & Flip triggers ──────────────────────────────────
-  if (physics.consumeSwingStart() || (prevZip !== 'ZIPPING' && physics.state === 'ZIPPING')) {
+  const prevState = physics.state;
+  physics.update(dt, controls, cameraRig.yaw, bestPerchTarget);
+
+  // ── Audio, Flip & Ground-Slam triggers ─────────────────────
+  const enteredZip = (prevState !== 'ZIPPING' && physics.state === 'ZIPPING') ||
+    (prevState !== 'ZIP_TO_PERCH' && physics.state === 'ZIP_TO_PERCH');
+  if (physics.consumeSwingStart() || enteredZip) {
     sfx.thwip();
   }
   if (physics.consumeFlipTrigger()) {
     sfx.boostWhoosh();
     spidey.triggerFlip();
   }
+  const slam = physics.consumeGroundSlam();
+  if (slam) {
+    shockwaveFX.trigger(slam.position, slam.intensity);
+    cameraRig.triggerShake(0.45 + slam.intensity * 0.65, 0.35);
+    sfx.playGroundSlam(slam.intensity);
+  }
+  shockwaveFX.update(dt);
   sfx.updateWind(physics.getSpeed());
 
   // ── Player model & orientation ─────────────────────────────
   spidey.group.position.copy(physics.position);
 
-  if (physics.state === 'WALL-RUN' && physics.wallNormal) {
-    // Face away from wall or along velocity
+  if ((physics.state === 'WALL-RUN' || physics.state === 'WALL_STICK') && physics.wallNormal) {
+    // Face flat into wall surface
     const targetAngle = Math.atan2(-physics.wallNormal.x, -physics.wallNormal.z);
     spidey.group.rotation.y = targetAngle;
+  } else if (physics.state === 'PERCHING') {
+    const targetAngle = Math.atan2(-Math.sin(cameraRig.yaw), -Math.cos(cameraRig.yaw));
+    let diff = targetAngle - spidey.group.rotation.y;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    spidey.group.rotation.y += diff * Math.min(dt * 16, 1);
   } else {
     const vx = physics.velocity.x;
     const vz = physics.velocity.z;
@@ -192,8 +218,41 @@ function gameLoop() {
   cameraRig.update(dt, physics.position, physics.velocity, controls);
 
   // ── HUD & Render ───────────────────────────────────────────
+  const reticleTarget = physics.state === 'PERCHING'
+    ? null
+    : (physics.state === 'ZIP_TO_PERCH' ? physics.zipTarget : bestPerchTarget);
+  updateReticle(reticleTarget);
   updateHUD(dt);
   renderer.render(scene, camera);
+}
+
+function updateReticle(target) {
+  if (!hudReticle) return;
+  if (!target || physics.state === 'PERCHING') {
+    hudReticle.style.display = 'none';
+    return;
+  }
+
+  camera.updateMatrixWorld();
+  _projVec.copy(target).project(camera);
+
+  if (_projVec.z < -1 || _projVec.z > 1) {
+    hudReticle.style.display = 'none';
+    return;
+  }
+
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const sx = (_projVec.x * 0.5 + 0.5) * w;
+  const sy = (-_projVec.y * 0.5 + 0.5) * h;
+
+  if (sx < -40 || sx > w + 40 || sy < -40 || sy > h + 40) {
+    hudReticle.style.display = 'none';
+    return;
+  }
+
+  hudReticle.style.display = 'block';
+  hudReticle.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
 }
 
 function updateHUD(dt) {
@@ -209,13 +268,23 @@ function updateHUD(dt) {
   const kmh = physics.getSpeedKmh();
   hudSpeed.innerHTML = kmh + ' <span>km/h</span>';
 
+  const inLaunchWindow = physics.state === 'PERCHING' && physics.perchLaunchWindow > 0;
+  if (inLaunchWindow !== _prevLaunchWindow) {
+    hudState.classList.toggle('launch-window', inLaunchWindow);
+    _prevLaunchWindow = inLaunchWindow;
+  }
+
   if (physics.state !== _prevState) {
     hudState.textContent = physics.state;
     switch (physics.state) {
       case 'SWINGING': hudState.style.background = 'rgba(220, 30, 30, 0.85)'; break;
       case 'DIVING': hudState.style.background = 'rgba(80, 30, 180, 0.85)'; break;
       case 'WALL-RUN': hudState.style.background = 'rgba(30, 150, 220, 0.85)'; break;
-      case 'ZIPPING': hudState.style.background = 'rgba(220, 150, 30, 0.85)'; break;
+      case 'WALL_STICK': hudState.style.background = 'rgba(20, 115, 190, 0.9)'; break;
+      case 'ZIPPING':
+      case 'ZIP_TO_PERCH': hudState.style.background = 'rgba(220, 150, 30, 0.85)'; break;
+      case 'PERCHING': hudState.style.background = 'rgba(14, 165, 233, 0.9)'; break;
+      case 'SLAM_RECOVERY': hudState.style.background = 'rgba(180, 40, 120, 0.9)'; break;
       default: hudState.style.background = 'rgba(40, 48, 66, 0.85)';
     }
     _prevState = physics.state;

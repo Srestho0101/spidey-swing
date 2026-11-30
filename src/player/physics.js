@@ -15,11 +15,16 @@ export const STATE = {
   SWINGING: 'SWINGING',
   DIVING: 'DIVING',
   WALL_RUN: 'WALL-RUN',
+  WALL_STICK: 'WALL_STICK',
   ZIPPING: 'ZIPPING',
+  ZIP_TO_PERCH: 'ZIP_TO_PERCH',
+  PERCHING: 'PERCHING',
+  SLAM_RECOVERY: 'SLAM_RECOVERY',
 };
 
 const PLAYER_HALF_HEIGHT = 1.05;
 const PLAYER_RADIUS = 0.5;
+const CAPSULE_HALF_EXTENT = PLAYER_HALF_HEIGHT + PLAYER_RADIUS; // 1.55m center-to-feet
 
 export class PlayerPhysics {
   constructor(rapierWorld, RAPIER, buildings, spawnPos, bounds = null) {
@@ -63,15 +68,26 @@ export class PlayerPhysics {
     this._flipTriggered = false;
     this._swingJustStarted = false;
 
-    // Web-zip
+    // Web-zip & Point-Launch (Perch)
     this.zipCooldown = 0;
     this.zipTarget = null;
     this.zipTimer = 0;
+    this._perchTargetVec = new THREE.Vector3();
+    this._perchLandingPos = new THREE.Vector3();
+    this.perchTimer = 0;
+    this.perchLaunchWindow = 0;
 
-    // Wall-run
+    // Wall-run & Wall-stick
     this.wallNormal = null;
     this.wallRunTimer = 0;
     this.wallRunMaxTime = 1.8;
+    this._wallDetachTimer = 0;
+
+    // Dive Ground-Slam
+    this._slamTimer = 0;
+    this._groundSlamPos = new THREE.Vector3();
+    this._groundSlamEvent = null;
+    this.onGroundSlam = null;
 
     // Grounded & jump lock
     this._grounded = false;
@@ -107,6 +123,11 @@ export class PlayerPhysics {
     this.swingAnchor = null;
     this.zipTarget = null;
     this.wallNormal = null;
+    this.perchTimer = 0;
+    this.perchLaunchWindow = 0;
+    this._wallDetachTimer = 0;
+    this._slamTimer = 0;
+    this._groundSlamEvent = null;
     this.state = STATE.IDLE;
     this._grounded = false;
     this._jumpTimer = 0;
@@ -192,13 +213,14 @@ export class PlayerPhysics {
 
   // ── Main update ───────────────────────────────────────────────────────────
 
-  update(dt, controls, cameraYaw) {
+  update(dt, controls, cameraYaw, bestPerchTarget = null) {
     dt = Math.min(dt, 1 / 30);
     if (dt <= 0) return;
 
     this._swingJustStarted = false;
     if (this.zipCooldown > 0) this.zipCooldown -= dt;
     if (this._jumpTimer > 0) this._jumpTimer -= dt;
+    if (this._wallDetachTimer > 0) this._wallDetachTimer -= dt;
 
     // Camera-relative world movement direction
     const fwdX = -Math.sin(cameraYaw);
@@ -215,13 +237,95 @@ export class PlayerPhysics {
 
     // ── Input transitions ────────────────────────────────────────
 
-    // Web-Zip (Shift / Mobile ZIP)
-    if (controls.zipJustPressed && this.zipCooldown <= 0 && this.state !== STATE.ZIPPING) {
-      this._startZip(cameraYaw);
+    let skipDiveThisFrame = false;
+
+    // Web-Zip / Zip-to-Perch (Shift / Mobile ZIP)
+    if (controls.zipJustPressed && this.zipCooldown <= 0 &&
+        this.state !== STATE.ZIPPING && this.state !== STATE.ZIP_TO_PERCH) {
+      if (bestPerchTarget) {
+        this._startZipToPerch(bestPerchTarget);
+      } else {
+        this._startZip(cameraYaw);
+      }
+    }
+
+    // Perching: Point-Launch or clean drop
+    if (this.state === STATE.PERCHING) {
+      this.perchTimer += dt;
+      if (this.perchLaunchWindow > 0) {
+        this.perchLaunchWindow = Math.max(0, this.perchLaunchWindow - dt);
+      }
+      if (controls.swingJustPressed) {
+        const inSweetSpot = this.perchLaunchWindow > 0;
+        const fwdSpeed = inSweetSpot ? 48 : 36;
+        const upSpeed = inSweetSpot ? 26 : 20;
+        this.velocity.set(fwdX * fwdSpeed, upSpeed, fwdZ * fwdSpeed);
+        this._grounded = false;
+        this._jumpTimer = 0.25;
+        this.perchLaunchWindow = 0;
+        this.state = STATE.AIRBORNE;
+        this._flipTriggered = true;
+      } else if ((this.perchTimer > 0.15 && moveDir.len > 0.15) || controls.dive) {
+        this.perchLaunchWindow = 0;
+        if (controls.dive) {
+          this.velocity.set(fwdX * 6, -4, fwdZ * 6);
+          skipDiveThisFrame = true;
+        } else {
+          this.velocity.set(moveDir.x * this.moveSpeed * 0.75, -2.0, moveDir.z * this.moveSpeed * 0.75);
+        }
+        this.state = this._grounded ? STATE.RUNNING : STATE.AIRBORNE;
+      }
+    }
+
+    // Dive Ground-Slam Recovery: 0.28s crouch, immediately jump-cancelable
+    if (this.state === STATE.SLAM_RECOVERY) {
+      this._slamTimer -= dt;
+      if (controls.swingJustPressed) {
+        this.velocity.y = this.jumpImpulse * 1.45;
+        if (moveDir.len > 0.05) {
+          this.velocity.x = moveDir.x * 26;
+          this.velocity.z = moveDir.z * 26;
+        } else {
+          this.velocity.x = fwdX * 14;
+          this.velocity.z = fwdZ * 14;
+        }
+        this._grounded = false;
+        this._jumpTimer = 0.12;
+        this.state = STATE.AIRBORNE;
+        this._flipTriggered = true;
+        skipDiveThisFrame = true;
+      } else if (this._slamTimer <= 0) {
+        this.state = moveDir.len > 0.08 ? STATE.RUNNING : STATE.IDLE;
+      }
+    }
+
+    // Wall-Stick Idle exits
+    if (this.state === STATE.WALL_STICK) {
+      if (controls.swingJustPressed && this.wallNormal) {
+        this.velocity.x = this.wallNormal.x * 18 + moveDir.x * 10;
+        this.velocity.z = this.wallNormal.z * 18 + moveDir.z * 10;
+        this.velocity.y = 19;
+        this.wallNormal = null;
+        this._jumpTimer = 0.18;
+        this._wallDetachTimer = 0.2;
+        this.state = STATE.AIRBORNE;
+      } else if (controls.dive && this.wallNormal) {
+        this.velocity.set(this.wallNormal.x * 4, -2, this.wallNormal.z * 4);
+        this.wallNormal = null;
+        this._wallDetachTimer = 0.25;
+        this.state = STATE.AIRBORNE;
+        skipDiveThisFrame = true;
+      } else if (moveDir.len >= 0.1) {
+        this.wallRunTimer = 0;
+        this.state = STATE.WALL_RUN;
+      }
     }
 
     // Ground Jump (tap or press swing while grounded)
-    if (this._grounded && controls.swingJustPressed && this.state !== STATE.ZIPPING) {
+    if (this._grounded && controls.swingJustPressed &&
+        this.state !== STATE.ZIPPING && this.state !== STATE.ZIP_TO_PERCH &&
+        this.state !== STATE.PERCHING && this.state !== STATE.WALL_STICK &&
+        this.state !== STATE.SLAM_RECOVERY) {
       this.velocity.y = this.jumpImpulse;
       this._grounded = false;
       this._jumpTimer = 0.2;
@@ -240,7 +344,10 @@ export class PlayerPhysics {
 
     // Start swinging when airborne & holding swing
     if (controls.swing && !this._grounded && this._jumpTimer <= 0 &&
-        this.state !== STATE.SWINGING && this.state !== STATE.ZIPPING && this.state !== STATE.WALL_RUN) {
+        this.state !== STATE.SWINGING && this.state !== STATE.ZIPPING &&
+        this.state !== STATE.ZIP_TO_PERCH && this.state !== STATE.PERCHING &&
+        this.state !== STATE.WALL_RUN && this.state !== STATE.WALL_STICK &&
+        this.state !== STATE.SLAM_RECOVERY) {
       const anchor = this._findSwingAnchor(cameraYaw, moveDir);
       if (anchor) {
         this.swingAnchor = anchor;
@@ -258,8 +365,11 @@ export class PlayerPhysics {
     }
 
     // Dive toggle in air
-    if (controls.dive && !this._grounded &&
-        this.state !== STATE.SWINGING && this.state !== STATE.ZIPPING && this.state !== STATE.WALL_RUN) {
+    if (!skipDiveThisFrame && controls.dive && !this._grounded &&
+        this.state !== STATE.SWINGING && this.state !== STATE.ZIPPING &&
+        this.state !== STATE.ZIP_TO_PERCH && this.state !== STATE.PERCHING &&
+        this.state !== STATE.WALL_RUN && this.state !== STATE.WALL_STICK &&
+        this.state !== STATE.SLAM_RECOVERY) {
       this.state = STATE.DIVING;
     } else if (this.state === STATE.DIVING && !controls.dive) {
       this.state = STATE.AIRBORNE;
@@ -275,6 +385,18 @@ export class PlayerPhysics {
         break;
       case STATE.ZIPPING:
         this._stepZipping(dt);
+        break;
+      case STATE.ZIP_TO_PERCH:
+        desired = this._stepZipToPerch(dt);
+        break;
+      case STATE.PERCHING:
+      case STATE.WALL_STICK:
+        this.velocity.set(0, 0, 0);
+        desired = { x: 0, y: 0, z: 0 };
+        break;
+      case STATE.SLAM_RECOVERY:
+        this.velocity.set(0, -2.0, 0);
+        desired = { x: 0, y: -2.0 * dt, z: 0 };
         break;
       case STATE.WALL_RUN:
         this._stepWallRun(dt, moveDir);
@@ -298,10 +420,16 @@ export class PlayerPhysics {
       };
     }
 
+    // Track pre-impact diving state & vertical velocity for Ground-Slam detection
+    const wasDiving = (this.state === STATE.DIVING);
+    const preImpactVy = this.velocity.y;
+
     // ── Rapier Character Controller Collision Resolution ──────────
 
     const allowSnap = this._grounded && this._jumpTimer <= 0 &&
-      this.state !== STATE.SWINGING && this.state !== STATE.WALL_RUN && this.state !== STATE.ZIPPING;
+      this.state !== STATE.SWINGING && this.state !== STATE.WALL_RUN &&
+      this.state !== STATE.WALL_STICK && this.state !== STATE.ZIPPING &&
+      this.state !== STATE.ZIP_TO_PERCH && this.state !== STATE.PERCHING;
     if (allowSnap) {
       this.controller.enableSnapToGround(0.35);
     } else {
@@ -362,11 +490,27 @@ export class PlayerPhysics {
     // Update grounded state
     this._grounded = (this._jumpTimer <= 0) && this.controller.computedGrounded();
 
-    // Wall-run state transitions
+    // Dive Ground-Slam impact detection
+    if (wasDiving && this._grounded && preImpactVy <= -32) {
+      const intensity = THREE.MathUtils.clamp(0.5 + ((Math.abs(preImpactVy) - 32) / 40) * 0.5, 0.5, 1.0);
+      this._groundSlamPos.set(this.position.x, this.position.y - CAPSULE_HALF_EXTENT, this.position.z);
+      const eventData = { position: this._groundSlamPos, intensity };
+      this._groundSlamEvent = eventData;
+      if (this.onGroundSlam) this.onGroundSlam(eventData);
+      this.velocity.set(0, 0, 0);
+      this.state = STATE.SLAM_RECOVERY;
+      this._slamTimer = 0.28;
+    }
+
+    // Wall-run / Wall-stick state transitions
     if (this.state === STATE.WALL_RUN) {
-      if (this._grounded || moveDir.len < 0.15) {
+      if (this._grounded) {
         this.wallNormal = null;
-        this.state = this._grounded ? (moveDir.len > 0.1 ? STATE.RUNNING : STATE.IDLE) : STATE.AIRBORNE;
+        this.state = moveDir.len > 0.1 ? STATE.RUNNING : STATE.IDLE;
+      } else if (moveDir.len < 0.1) {
+        // Transition into Wall-Stick Idle instead of falling off the building
+        this.velocity.set(0, 0, 0);
+        this.state = STATE.WALL_STICK;
       } else {
         // Probe wall with a short ray so KCC skin-offset never falsely detaches us mid-wall
         const probedNormal = hitWallNormal || this._probeWall(this.wallNormal);
@@ -383,7 +527,7 @@ export class PlayerPhysics {
           this.wallNormal = probedNormal;
         }
       }
-    } else if (hitWallNormal && !this._grounded && moveDir.len > 0.2 &&
+    } else if (hitWallNormal && !this._grounded && this._wallDetachTimer <= 0 && moveDir.len > 0.2 &&
                (this.state === STATE.AIRBORNE || this.state === STATE.DIVING || this.state === STATE.ZIPPING)) {
       // Check player is pressing into/along the wall
       const intoWall = moveDir.x * hitWallNormal.x + moveDir.z * hitWallNormal.z;
@@ -396,7 +540,10 @@ export class PlayerPhysics {
     }
 
     // Final grounded / airborne state label update
-    if (this.state !== STATE.SWINGING && this.state !== STATE.ZIPPING && this.state !== STATE.WALL_RUN) {
+    if (this.state !== STATE.SWINGING && this.state !== STATE.ZIPPING &&
+        this.state !== STATE.ZIP_TO_PERCH && this.state !== STATE.PERCHING &&
+        this.state !== STATE.WALL_RUN && this.state !== STATE.WALL_STICK &&
+        this.state !== STATE.SLAM_RECOVERY) {
       if (this._grounded) {
         this.state = moveDir.len > 0.08 ? STATE.RUNNING : STATE.IDLE;
       } else if (this.state !== STATE.DIVING) {
@@ -566,9 +713,68 @@ export class PlayerPhysics {
       this.zipCooldown = 0.7;
       this.state = STATE.ZIPPING;
       this.swingAnchor = null;
+      this.wallNormal = null;
+      this.perchLaunchWindow = 0;
       this._grounded = false;
       this._jumpTimer = 0.15;
     }
+  }
+
+  _startZipToPerch(perchPoint) {
+    this._perchTargetVec.copy(perchPoint);
+    this.zipTarget = this._perchTargetVec;
+    this._perchLandingPos.set(
+      perchPoint.x,
+      perchPoint.y + CAPSULE_HALF_EXTENT + 0.1,
+      perchPoint.z
+    );
+    this.zipTimer = 0;
+    this.zipCooldown = 0.5;
+    this.swingAnchor = null;
+    this.wallNormal = null;
+    this.perchLaunchWindow = 0;
+    this._grounded = false;
+    this._jumpTimer = 0.15;
+    this.state = STATE.ZIP_TO_PERCH;
+  }
+
+  _stepZipToPerch(dt) {
+    this.zipTimer += dt;
+    _dir.subVectors(this._perchLandingPos, this.position);
+    const dist = _dir.length();
+    const zipSpeed = 85;
+    const stepDist = zipSpeed * dt;
+
+    if (dist <= Math.max(2.0, stepDist * 1.15) || this.zipTimer > 1.8) {
+      if (dist <= Math.max(4.5, stepDist * 1.5)) {
+        this.position.copy(this._perchLandingPos);
+        this.body.setTranslation(this.position, true);
+        this.world.propagateModifiedBodyPositionsToColliders();
+        this.velocity.set(0, 0, 0);
+        this.zipTarget = null;
+        this.perchTimer = 0;
+        this.perchLaunchWindow = 0.45;
+        this.state = STATE.PERCHING;
+        return { x: 0, y: 0, z: 0 };
+      }
+      // Safety fallback if obstructed far from perch
+      this.velocity.set(0, 8, 0);
+      this.zipTarget = null;
+      this.state = STATE.AIRBORNE;
+      return { x: 0, y: 8 * dt, z: 0 };
+    }
+
+    // Subtle upward arc while far from perch so Spidey clears rooftop parapets cleanly
+    if (dist > 6 && this.position.y < this._perchLandingPos.y + 3.0) {
+      _dir.y += Math.min((dist - 6) * 0.12, 4.0);
+    }
+    _dir.normalize();
+    this.velocity.copy(_dir).multiplyScalar(zipSpeed);
+    return {
+      x: this.velocity.x * dt,
+      y: this.velocity.y * dt,
+      z: this.velocity.z * dt
+    };
   }
 
   _stepZipping(dt) {
@@ -656,7 +862,8 @@ export class PlayerPhysics {
       arr[0] = rightHandPos.x; arr[1] = rightHandPos.y; arr[2] = rightHandPos.z;
       arr[3] = this.swingAnchor.x; arr[4] = this.swingAnchor.y; arr[5] = this.swingAnchor.z;
       this.webLine.geometry.attributes.position.needsUpdate = true;
-    } else if (this.state === STATE.ZIPPING && this.zipTarget && this._zipHasSurface) {
+    } else if ((this.state === STATE.ZIPPING && this.zipTarget && this._zipHasSurface) ||
+               (this.state === STATE.ZIP_TO_PERCH && this.zipTarget)) {
       this.webLine.visible = true;
       this.webLine2.visible = true;
       const arr1 = this.webLine.geometry.attributes.position.array;
@@ -688,6 +895,15 @@ export class PlayerPhysics {
       return true;
     }
     return false;
+  }
+
+  consumeGroundSlam() {
+    if (this._groundSlamEvent) {
+      const evt = this._groundSlamEvent;
+      this._groundSlamEvent = null;
+      return evt;
+    }
+    return null;
   }
 
   getSpeed() {
