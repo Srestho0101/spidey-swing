@@ -23,6 +23,8 @@ export class CameraRig {
     // Spring-damped position
     this._currentPos = new THREE.Vector3();
     this._currentLookAt = new THREE.Vector3();
+    this._pendingTouchDx = 0;
+    this._pendingTouchDy = 0;
 
     // Settings
     this.distance = 10.5;
@@ -103,10 +105,47 @@ export class CameraRig {
 
   // ── Update ────────────────────────────────────────────────────────────────
 
-  update(dt, playerPos, playerVel, controls) {
-    // Non-inverted orbit: mouse right -> yaw right; mouse down -> camera pitches up (looks down)
+  update(dt, playerPos, playerVel, controls, playerState = '') {
+    // Desktop raw mouse orbit (1:1 immediate response)
     this.yaw -= controls.look.dx * this.lookSensitivity;
     this.pitch += controls.look.dy * this.lookSensitivity;
+
+    // Mobile touch orbit: lightly smoothed across frames to eliminate 60Hz touch-vs-render judder
+    if (controls.touchLook) {
+      this._pendingTouchDx += controls.touchLook.dx;
+      this._pendingTouchDy += controls.touchLook.dy;
+      const touchSmooth = 1 - Math.exp(-34 * dt);
+      const stepDx = this._pendingTouchDx * touchSmooth;
+      const stepDy = this._pendingTouchDy * touchSmooth;
+      this._pendingTouchDx -= stepDx;
+      this._pendingTouchDy -= stepDy;
+      this.yaw -= stepDx * this.lookSensitivity;
+      this.pitch += stepDy * this.lookSensitivity;
+    }
+
+    // Gentle mobile camera auto-follow along velocity when not manually panning
+    if (controls.usingTouch && !controls.isTouchLooking && controls.touchLookCooldown <= 0 &&
+        playerState !== 'PERCHING' && playerState !== 'WALL_STICK') {
+      const horizSpeed = Math.hypot(playerVel.x, playerVel.z);
+      if (horizSpeed > 7) {
+        const fwdX = -Math.sin(this.yaw);
+        const fwdZ = -Math.cos(this.yaw);
+        const forwardDot = (fwdX * playerVel.x + fwdZ * playerVel.z) / horizSpeed;
+        // Don't whip camera around if player intentionally moves toward the camera
+        if (forwardDot > -0.45) {
+          const targetYaw = Math.atan2(-playerVel.x, -playerVel.z);
+          let diff = targetYaw - this.yaw;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+
+          const baseRate = playerState === 'SWINGING' ? 1.65 : (playerState === 'RUNNING' ? 0.95 : 1.15);
+          const speedFactor = Math.min(1, horizSpeed / 24);
+          const alignK = 1 - Math.exp(-baseRate * speedFactor * dt);
+          this.yaw += diff * alignK;
+        }
+      }
+    }
+
     this.pitch = Math.max(-0.45, Math.min(1.15, this.pitch));
 
     const speed = Math.hypot(playerVel.x, playerVel.y, playerVel.z);
@@ -175,8 +214,11 @@ export class CameraRig {
 
     // Dynamic FOV (65° -> 98°)
     const fovTarget = this.baseFov + (this.maxFov - this.baseFov) * Math.min(speed / 65, 1);
-    this.camera.fov += (fovTarget - this.camera.fov) * k;
-    this.camera.updateProjectionMatrix();
+    const nextFov = this.camera.fov + (fovTarget - this.camera.fov) * k;
+    if (Math.abs(nextFov - this.camera.fov) > 0.01) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
 
     this._updateSpeedLines(dt, playerVel, speed);
   }
@@ -246,6 +288,9 @@ export class CameraRig {
   }
 
   snapTo(playerPos) {
+    this._pendingTouchDx = 0;
+    this._pendingTouchDy = 0;
+    this._shakeTimer = 0;
     const cosP = Math.cos(this.pitch);
     this._currentPos.set(
       playerPos.x + Math.sin(this.yaw) * cosP * this.distance,
@@ -255,14 +300,5 @@ export class CameraRig {
     this._currentLookAt.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
     this.camera.position.copy(this._currentPos);
     this.camera.lookAt(this._currentLookAt);
-
-    if (this._shakeTimer > 0) {
-      this._shakeTimer = Math.max(0, this._shakeTimer - dt);
-      const decay = this._shakeDuration > 0 ? (this._shakeTimer / this._shakeDuration) : 0;
-      const amp = this._shakeIntensity * decay;
-      this.camera.position.x += (Math.random() * 2 - 1) * amp;
-      this.camera.position.y += (Math.random() * 2 - 1) * amp;
-      this.camera.position.z += (Math.random() * 2 - 1) * amp;
-    }
   }
 }

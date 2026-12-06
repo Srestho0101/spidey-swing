@@ -15,10 +15,14 @@ let renderer, scene, camera, dirLight;
 let city, shockwaveFX, spidey, physics, cameraRig, controls, sfx;
 let clock;
 
-let hudSpeed, hudState, hudFps, hudReticle;
+let hudSpeedValue, hudState, hudFps, hudReticle;
 let fpsFrames = 0, fpsTime = 0, fpsDisplay = 60;
 let _prevState = '';
 let _prevLaunchWindow = false;
+let _prevKmh = -1;
+let _reticleVisible = false;
+let viewportW = window.innerWidth;
+let viewportH = window.innerHeight;
 
 const _handL = new THREE.Vector3();
 const _handR = new THREE.Vector3();
@@ -30,8 +34,8 @@ async function boot() {
 
   // ── Renderer ─────────────────────────────────────────────────
   renderer = new THREE.WebGLRenderer({ antialias: !isMobile, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.25 : 1.5));
+  renderer.setSize(viewportW, viewportH);
   // Lightweight shadows on desktop, disabled on mobile for 60 FPS budget
   renderer.shadowMap.enabled = !isMobile;
   renderer.shadowMap.type = THREE.BasicShadowMap;
@@ -97,7 +101,7 @@ async function boot() {
   controls = new Controls(renderer.domElement);
   sfx = new SFX();
 
-  hudSpeed = document.getElementById('speed-display');
+  hudSpeedValue = document.getElementById('speed-value');
   hudState = document.getElementById('state-badge');
   hudFps = document.getElementById('fps-counter');
   hudReticle = document.getElementById('perch-reticle');
@@ -110,7 +114,11 @@ async function boot() {
 
   // ── Start overlay ────────────────────────────────────────────
   const overlay = document.getElementById('start-overlay');
+  let started = false;
   const startGame = (e) => {
+    if (e.type === 'touchend') e.preventDefault();
+    if (started) return;
+    started = true;
     overlay.style.display = 'none';
     sfx.init();
     if (!isMobile && renderer.domElement.requestPointerLock && e.type === 'click') {
@@ -119,16 +127,16 @@ async function boot() {
     clock.getDelta();
     gameLoop();
   };
-  overlay.addEventListener('click', startGame, { once: true });
-  overlay.addEventListener('touchend', startGame, { once: true });
+  overlay.addEventListener('click', startGame);
+  overlay.addEventListener('touchend', startGame, { passive: false });
 }
 
 function onResize() {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  camera.aspect = w / h;
+  viewportW = window.innerWidth;
+  viewportH = window.innerHeight;
+  camera.aspect = viewportW / viewportH;
   camera.updateProjectionMatrix();
-  renderer.setSize(w, h);
+  renderer.setSize(viewportW, viewportH);
 }
 
 function gameLoop() {
@@ -137,7 +145,7 @@ function gameLoop() {
   const dt = Math.min(clock.getDelta(), 1 / 20);
 
   // ── Input ──────────────────────────────────────────────────
-  controls.update();
+  controls.update(dt);
   if (controls.respawnJustPressed) {
     physics.respawn();
     cameraRig.snapTo(physics.position);
@@ -215,7 +223,7 @@ function gameLoop() {
     );
   }
 
-  cameraRig.update(dt, physics.position, physics.velocity, controls);
+  cameraRig.update(dt, physics.position, physics.velocity, controls, physics.state);
 
   // ── HUD & Render ───────────────────────────────────────────
   const reticleTarget = physics.state === 'PERCHING'
@@ -229,7 +237,10 @@ function gameLoop() {
 function updateReticle(target) {
   if (!hudReticle) return;
   if (!target || physics.state === 'PERCHING') {
-    hudReticle.style.display = 'none';
+    if (_reticleVisible) {
+      hudReticle.style.display = 'none';
+      _reticleVisible = false;
+    }
     return;
   }
 
@@ -237,21 +248,28 @@ function updateReticle(target) {
   _projVec.copy(target).project(camera);
 
   if (_projVec.z < -1 || _projVec.z > 1) {
-    hudReticle.style.display = 'none';
+    if (_reticleVisible) {
+      hudReticle.style.display = 'none';
+      _reticleVisible = false;
+    }
     return;
   }
 
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  const sx = (_projVec.x * 0.5 + 0.5) * w;
-  const sy = (-_projVec.y * 0.5 + 0.5) * h;
+  const sx = (_projVec.x * 0.5 + 0.5) * viewportW;
+  const sy = (-_projVec.y * 0.5 + 0.5) * viewportH;
 
-  if (sx < -40 || sx > w + 40 || sy < -40 || sy > h + 40) {
-    hudReticle.style.display = 'none';
+  if (sx < -40 || sx > viewportW + 40 || sy < -40 || sy > viewportH + 40) {
+    if (_reticleVisible) {
+      hudReticle.style.display = 'none';
+      _reticleVisible = false;
+    }
     return;
   }
 
-  hudReticle.style.display = 'block';
+  if (!_reticleVisible) {
+    hudReticle.style.display = 'block';
+    _reticleVisible = true;
+  }
   hudReticle.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0)`;
 }
 
@@ -262,11 +280,14 @@ function updateHUD(dt) {
     fpsDisplay = Math.round(fpsFrames / fpsTime);
     fpsTime = 0;
     fpsFrames = 0;
+    hudFps.textContent = fpsDisplay + ' FPS';
   }
-  hudFps.textContent = fpsDisplay + ' FPS';
 
   const kmh = physics.getSpeedKmh();
-  hudSpeed.innerHTML = kmh + ' <span>km/h</span>';
+  if (kmh !== _prevKmh) {
+    hudSpeedValue.textContent = kmh;
+    _prevKmh = kmh;
+  }
 
   const inLaunchWindow = physics.state === 'PERCHING' && physics.perchLaunchWindow > 0;
   if (inLaunchWindow !== _prevLaunchWindow) {
