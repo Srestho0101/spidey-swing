@@ -119,6 +119,7 @@ export class CityWorld {
 
     this.buildings = [];      // { x, z, w, d, h } for physics & spawn queries
     this.props = [];
+    this.perchPoints = [];    // THREE.Vector3[] for Point-Launch (rooftop corners + prop tops)
     this.trafficPool = [];
     this._trafficMesh = null;
     this._trafficCount = 90;
@@ -224,6 +225,14 @@ export class CityWorld {
         buildingData.push({ x: px, z: pz, w, d, h, texIdx: Math.floor(Math.random() * 5) });
         this.buildings.push({ x: px + w / 2, z: pz + d / 2, w, d, h, isSpawn: isSpawnBlock });
 
+        // Register 4 rooftop corners as perch points
+        this.perchPoints.push(
+          new THREE.Vector3(px, h, pz),
+          new THREE.Vector3(px + w, h, pz),
+          new THREE.Vector3(px, h, pz + d),
+          new THREE.Vector3(px + w, h, pz + d)
+        );
+
         // Rooftop props (water tower, AC box) — keep spawn center clear
         if (Math.random() > 0.35) {
           const propW = 2 + Math.random() * 2.2;
@@ -239,6 +248,10 @@ export class CityWorld {
             y: h,
             isWaterTower: Math.random() > 0.5
           });
+          // Register top-center of rooftop prop as perch point
+          this.perchPoints.push(
+            new THREE.Vector3(propX + propW / 2, h + propH, propZ + propW / 2)
+          );
         }
       }
     }
@@ -418,6 +431,45 @@ export class CityWorld {
       this._trafficMesh.setMatrixAt(i, this._dummy.matrix);
     }
     this._trafficMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /**
+   * Returns the highest-scoring perch point in view (12m to maxRange, dot > 0.88)
+   * Zero per-frame allocations and zero Rapier raycasts.
+   */
+  getBestPerchTarget(playerPos, cameraDir, maxRange = 95) {
+    const minRangeSq = 144; // 12^2
+    const maxRangeSq = maxRange * maxRange;
+    const camLen = Math.hypot(cameraDir.x, cameraDir.y, cameraDir.z) || 1;
+    const cx = cameraDir.x / camLen;
+    const cy = cameraDir.y / camLen;
+    const cz = cameraDir.z / camLen;
+
+    let bestPoint = null;
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < this.perchPoints.length; i++) {
+      const p = this.perchPoints[i];
+      const dx = p.x - playerPos.x;
+      const dy = p.y - playerPos.y;
+      const dz = p.z - playerPos.z;
+      const distSq = dx * dx + dy * dy + dz * dz;
+
+      if (distSq < minRangeSq || distSq > maxRangeSq) continue;
+
+      const dist = Math.sqrt(distSq);
+      const dot = (dx * cx + dy * cy + dz * cz) / dist;
+      if (dot <= 0.88) continue;
+
+      // Prioritize reticle alignment while breaking ties toward nearer front edges
+      const score = dot * 100 - dist * 0.08;
+      if (score > bestScore) {
+        bestScore = score;
+        bestPoint = p;
+      }
+    }
+
+    return bestPoint;
   }
 
   /**

@@ -12,10 +12,18 @@ export class SFX {
   }
 
   init() {
-    if (this._initialized) return;
+    if (this._initialized) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      return;
+    }
     this._initialized = true;
     try {
       this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 0.5;
       this.masterGain.connect(this.ctx.destination);
@@ -150,5 +158,58 @@ export class SFX {
     tGain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.2);
+  }
+
+  // ── Ground-slam shockwave impact ──────────────────────────────────────────
+
+  playGroundSlam(intensity = 0.8) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const level = Math.max(0.5, Math.min(1.0, intensity));
+
+    // Sub-bass sine sweep (110Hz -> 32Hz) through low-pass filter
+    const subOsc = this.ctx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(110, now);
+    subOsc.frequency.exponentialRampToValueAtTime(32, now + 0.32);
+
+    const subFilter = this.ctx.createBiquadFilter();
+    subFilter.type = 'lowpass';
+    subFilter.frequency.setValueAtTime(220, now);
+
+    const subGain = this.ctx.createGain();
+    subGain.gain.setValueAtTime(0.65 * level, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+
+    subOsc.connect(subFilter);
+    subFilter.connect(subGain);
+    subGain.connect(this.masterGain);
+    subOsc.start(now);
+    subOsc.stop(now + 0.38);
+
+    // Heavy noise crack
+    const bufLen = Math.floor(this.ctx.sampleRate * 0.18);
+    const buf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.16));
+    }
+    const noiseSrc = this.ctx.createBufferSource();
+    noiseSrc.buffer = buf;
+
+    const crackFilter = this.ctx.createBiquadFilter();
+    crackFilter.type = 'lowpass';
+    crackFilter.frequency.setValueAtTime(1100, now);
+    crackFilter.frequency.exponentialRampToValueAtTime(180, now + 0.16);
+
+    const crackGain = this.ctx.createGain();
+    crackGain.gain.setValueAtTime(0.55 * level, now);
+    crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+
+    noiseSrc.connect(crackFilter);
+    crackFilter.connect(crackGain);
+    crackGain.connect(this.masterGain);
+    noiseSrc.start(now);
+    noiseSrc.stop(now + 0.2);
   }
 }
