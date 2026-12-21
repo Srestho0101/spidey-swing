@@ -3,10 +3,27 @@
 // cone-raycast anchor finder, release boost, dive, web-zip, and wall-run
 
 import * as THREE from 'three';
+import { BORDER_COLLISION_GROUPS, NON_BORDER_FILTER_GROUPS } from '../world/city.js';
 
 const _v3 = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _nextPos = new THREE.Vector3();
+
+// Precomputed cone-ray offsets for swing anchor detection (5 elevations × 9 azimuths)
+const SWING_ELEVATIONS = [0.18, 0.32, 0.48, 0.68, 0.92];
+const SWING_AZIMUTHS = [-0.85, -0.58, -0.35, -0.18, 0, 0.18, 0.35, 0.58, 0.85];
+const SWING_RAY_OFFSETS = [];
+for (const elev of SWING_ELEVATIONS) {
+  const invLen = 1 / Math.hypot(1, elev);
+  for (const az of SWING_AZIMUTHS) {
+    SWING_RAY_OFFSETS.push({
+      cosAz: Math.cos(az),
+      sinAz: Math.sin(az),
+      xzScale: invLen,
+      yDir: elev * invLen,
+    });
+  }
+}
 
 export const STATE = {
   IDLE: 'IDLE',
@@ -139,72 +156,86 @@ export class PlayerPhysics {
 
   // ── Anchor search: forward-upward cone raycast ────────────────────────────
 
-  _findSwingAnchor(cameraYaw, moveDir) {
+  _findSwingAnchor(cameraYaw, moveDir, cameraPitch = 0.25) {
     const R = this.R;
     const pos = this.position;
 
-    // Forward direction based on camera yaw, biased slightly toward movement input
+    // Aim direction driven primarily by camera yaw, gently nudged by WASD steering
     let fwdX = -Math.sin(cameraYaw);
     let fwdZ = -Math.cos(cameraYaw);
     if (moveDir && (moveDir.x !== 0 || moveDir.z !== 0)) {
-      fwdX = fwdX * 0.7 + moveDir.x * 0.3;
-      fwdZ = fwdZ * 0.7 + moveDir.z * 0.3;
+      fwdX = fwdX * 0.85 + moveDir.x * 0.15;
+      fwdZ = fwdZ * 0.85 + moveDir.z * 0.15;
       const fl = Math.hypot(fwdX, fwdZ) || 1;
       fwdX /= fl;
       fwdZ /= fl;
     }
 
-    // 30° primary cone + wider ±48° fallback angles for avenue buildings
-    const rays = [];
-    const elevations = [0.35, 0.55, 0.8, 1.05];
-    const azimuthOffsets = [-0.85, -0.52, -0.26, 0, 0.26, 0.52, 0.85];
-
-    for (const elev of elevations) {
-      for (const azOff of azimuthOffsets) {
-        const dirX = fwdX * Math.cos(azOff) + fwdZ * Math.sin(azOff);
-        const dirZ = -fwdX * Math.sin(azOff) + fwdZ * Math.cos(azOff);
-        const len = Math.sqrt(dirX * dirX + elev * elev + dirZ * dirZ);
-        rays.push({
-          x: dirX / len,
-          y: elev / len,
-          z: dirZ / len,
-          coneBonus: Math.abs(azOff) <= 0.53 ? 12 : 0
-        });
-      }
-    }
+    const speed = Math.hypot(this.velocity.x, this.velocity.z);
+    // Negative cameraPitch means player actively tilted camera upward toward taller buildings
+    const lookUpBoost = cameraPitch < -0.05
+      ? Math.min(1, (-cameraPitch - 0.05) / 0.4)
+      : 0;
+    const idealDist = THREE.MathUtils.clamp(25 + speed * 0.3, 25, 42) + lookUpBoost * 10;
+    const targetElevRatio = 0.48 + lookUpBoost * 0.25;
 
     let bestHit = null;
     let bestScore = -Infinity;
 
-    for (const ray of rays) {
+    for (let i = 0; i < SWING_RAY_OFFSETS.length; i++) {
+      const r = SWING_RAY_OFFSETS[i];
+      const dirX = fwdX * r.cosAz + fwdZ * r.sinAz;
+      const dirZ = -fwdX * r.sinAz + fwdZ * r.cosAz;
+
       const origin = new R.Ray(
         { x: pos.x, y: pos.y + 1.0, z: pos.z },
-        { x: ray.x, y: ray.y, z: ray.z }
+        { x: dirX * r.xzScale, y: r.yDir, z: dirZ * r.xzScale }
       );
       const hit = this.world.castRay(
         origin,
-        130,
+        110,
         true,
         undefined,
-        undefined,
+        NON_BORDER_FILTER_GROUPS,
         this.collider
       );
-      if (hit) {
-        const hitPoint = origin.pointAt(hit.timeOfImpact);
-        const dx = hitPoint.x - pos.x;
-        const dy = hitPoint.y - pos.y;
-        const dz = hitPoint.z - pos.z;
-        const fwdDot = dx * fwdX + dz * fwdZ;
+      if (!hit || hit.timeOfImpact <= 7) continue;
 
-        // Must be sufficiently above the player and within swinging range
-        if (dy > 4 && fwdDot > 2 && hit.timeOfImpact > 6) {
-          const idealDistPenalty = Math.abs(hit.timeOfImpact - 45) * 0.25;
-          const score = dy * 2.0 + fwdDot * 0.4 + ray.coneBonus - idealDistPenalty;
-          if (score > bestScore) {
-            bestScore = score;
-            bestHit = new THREE.Vector3(hitPoint.x, hitPoint.y, hitPoint.z);
-          }
-        }
+      const dist = hit.timeOfImpact;
+      const hitPoint = origin.pointAt(dist);
+      const dx = hitPoint.x - pos.x;
+      const dy = hitPoint.y - pos.y;
+      const dz = hitPoint.z - pos.z;
+      const fwdDot = dx * fwdX + dz * fwdZ;
+      const horizDist = Math.hypot(dx, dz);
+
+      if (dy <= 4 || fwdDot <= 2 || horizDist <= 2) continue;
+
+      // 1. Strong angular alignment so aimed buildings beat off-axis skyscrapers
+      const align = THREE.MathUtils.clamp(fwdDot / horizDist, 0, 1);
+      const alignScore = align * align * align * 65;
+
+      // 2. Nearby swing range preference: prevents grabbing distant tall towers behind foreground buildings
+      let distScore;
+      if (dist < 16) {
+        distScore = -(16 - dist) * 1.4;
+      } else if (dist <= 45) {
+        distScore = -Math.abs(dist - idealDist) * 0.35;
+      } else {
+        distScore = -Math.abs(45 - idealDist) * 0.35 - (dist - 45) * 1.2;
+      }
+
+      // 3. Capped height & elevation score: high enough to swing cleanly without rewarding extreme skyscraper height
+      const elevRatio = dy / dist;
+      const heightScore = Math.min(dy, 18) * 0.55 - Math.abs(elevRatio - targetElevRatio) * 12;
+
+      // 4. Penalize shallow low-altitude anchors whose pendulum arc would scrape the ground
+      const clearancePenalty = Math.max(0, 3.0 - (hitPoint.y - dist)) * 1.0;
+
+      const score = alignScore + distScore + heightScore - clearancePenalty;
+      if (score > bestScore) {
+        bestScore = score;
+        bestHit = new THREE.Vector3(hitPoint.x, hitPoint.y, hitPoint.z);
       }
     }
 
@@ -213,7 +244,7 @@ export class PlayerPhysics {
 
   // ── Main update ───────────────────────────────────────────────────────────
 
-  update(dt, controls, cameraYaw, bestPerchTarget = null) {
+  update(dt, controls, cameraYaw, bestPerchTarget = null, cameraPitch = 0.25) {
     dt = Math.min(dt, 1 / 30);
     if (dt <= 0) return;
 
@@ -348,7 +379,7 @@ export class PlayerPhysics {
         this.state !== STATE.ZIP_TO_PERCH && this.state !== STATE.PERCHING &&
         this.state !== STATE.WALL_RUN && this.state !== STATE.WALL_STICK &&
         this.state !== STATE.SLAM_RECOVERY) {
-      const anchor = this._findSwingAnchor(cameraYaw, moveDir);
+      const anchor = this._findSwingAnchor(cameraYaw, moveDir, cameraPitch);
       if (anchor) {
         this.swingAnchor = anchor;
         this.swingLength = Math.max(8, this.position.distanceTo(anchor));
@@ -483,7 +514,10 @@ export class PlayerPhysics {
           this.velocity.x -= vn * n.x;
           this.velocity.z -= vn * n.z;
         }
-        hitWallNormal = { x: n.x, y: 0, z: n.z };
+        const isBorderWall = col.collider && col.collider.collisionGroups() === BORDER_COLLISION_GROUPS;
+        if (!isBorderWall) {
+          hitWallNormal = { x: n.x, y: 0, z: n.z };
+        }
       }
     }
 
@@ -686,15 +720,22 @@ export class PlayerPhysics {
           { x: this.position.x, y: this.position.y + 0.8, z: this.position.z },
           { x: dx / len, y: py / len, z: dz / len }
         );
-        const hit = this.world.castRay(ray, 130, true, undefined, undefined, this.collider);
+        const hit = this.world.castRay(
+          ray,
+          120,
+          true,
+          undefined,
+          NON_BORDER_FILTER_GROUPS,
+          this.collider
+        );
         if (hit && hit.timeOfImpact > 5) {
           const p = ray.pointAt(hit.timeOfImpact);
           // Only lock onto buildings/elevated structures, not the flat ground/sidewalk
           if (p.y < 0.5) continue;
-          // Prefer center-screen aim, ~90m zip distance, and elevated targets
-          const centerBonus = (1 - Math.abs(az) / 0.4) * 30;
-          const heightBonus = (p.y - this.position.y) * 0.6;
-          const distPenalty = Math.abs(hit.timeOfImpact - 90) * 0.35;
+          // Prefer center-screen aim, nearby-to-mid zip distance, and capped elevation bonus
+          const centerBonus = (1 - Math.abs(az) / 0.4) * 35;
+          const heightBonus = THREE.MathUtils.clamp((p.y - this.position.y) * 0.35, -8, 12);
+          const distPenalty = Math.abs(hit.timeOfImpact - 55) * 0.3 + Math.max(0, hit.timeOfImpact - 75) * 0.4;
           const score = centerBonus + heightBonus - distPenalty;
           if (score > bestScore) {
             bestScore = score;
@@ -816,7 +857,7 @@ export class PlayerPhysics {
       1.35,
       true,
       undefined,
-      undefined,
+      NON_BORDER_FILTER_GROUPS,
       this.collider
     );
     if (hit && Math.abs(hit.normal.y) < 0.45) {

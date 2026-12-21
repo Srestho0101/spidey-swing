@@ -3,6 +3,7 @@
 // speed-based FOV, and speed-line particles
 
 import * as THREE from 'three';
+import { NON_BORDER_FILTER_GROUPS } from '../world/city.js';
 
 const _v = new THREE.Vector3();
 const _target = new THREE.Vector3();
@@ -141,7 +142,7 @@ export class CameraRig {
           maxLen,
           true,
           undefined,
-          undefined,
+          NON_BORDER_FILTER_GROUPS,
           this.playerCollider
         );
         if (hit && hit.timeOfImpact > 0.8 && hit.timeOfImpact < maxLen) {

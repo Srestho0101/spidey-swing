@@ -111,6 +111,11 @@ const BLOCK_SIZE = 38;    // Size of a city block
 const AVENUE_WIDTH = 26;  // Wide avenues between blocks for comfortable flying/swinging
 const GRID_COUNT = 24;    // 24x24 grid (~1.56km x 1.56km, instanced for 4GB RAM budget)
 
+// Border walls keep bit 1 membership (0x0002) while colliding with everything (0xffff),
+// so web and camera raycasts can skip them via NON_BORDER_FILTER_GROUPS (~0x0002 mask).
+export const BORDER_COLLISION_GROUPS = 0x0002ffff;
+export const NON_BORDER_FILTER_GROUPS = 0x0001fffd;
+
 export class CityWorld {
   constructor(scene, rapierWorld, RAPIER) {
     this.scene = scene;
@@ -355,12 +360,13 @@ export class CityWorld {
     const curbMat = new THREE.MeshLambertMaterial({ color: 0xe63946 });
 
     for (const w of walls) {
-      // Solid Rapier wall collider
+      // Solid Rapier wall collider (tagged as border so webs never latch onto it)
       const body = this.rapierWorld.createRigidBody(
         RAPIER.RigidBodyDesc.fixed().setTranslation(w.x, wallHeight / 2 - 10, w.z)
       );
       this.rapierWorld.createCollider(
-        RAPIER.ColliderDesc.cuboid(w.w / 2, wallHeight / 2 + 10, w.d / 2),
+        RAPIER.ColliderDesc.cuboid(w.w / 2, wallHeight / 2 + 10, w.d / 2)
+          .setCollisionGroups(BORDER_COLLISION_GROUPS),
         body
       );
 
