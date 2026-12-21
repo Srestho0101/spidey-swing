@@ -158,7 +158,7 @@ function gameLoop() {
     : null;
 
   const prevState = physics.state;
-  physics.update(dt, controls, cameraRig.yaw, bestPerchTarget);
+  physics.update(dt, controls, cameraRig.yaw, bestPerchTarget, cameraRig.pitch);
 
   // ── Audio, Flip & Ground-Slam triggers ─────────────────────
   const enteredZip = (prevState !== 'ZIPPING' && physics.state === 'ZIPPING') ||
